@@ -1,0 +1,15 @@
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+backend/flask_session/
+backend/.env
+flask_session/
+saves/
+client/target/
+client/.n20-cache/
+client/assets/cache/
+*.log
+.DS_Store
+.env

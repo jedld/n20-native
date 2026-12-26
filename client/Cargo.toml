@@ -1,0 +1,25 @@
+[package]
+name = "n20-native"
+version = "0.1.0"
+edition = "2021"
+description = "Native Bevy VTT client for Natural20"
+license = "MIT"
+
+[lib]
+name = "n20_native_client"
+path = "src/lib.rs"
+
+[[bin]]
+name = "n20-native"
+path = "src/main.rs"
+
+[dependencies]
+bevy = "0.20"
+bevy_egui = "0.43"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+anyhow = "1"
+parking_lot = "0.12"
+ureq = { version = "2", features = ["json"] }
