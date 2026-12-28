@@ -24,6 +24,11 @@ def create_app():
     # must reach `/api/v1` so this process can answer 401 itself.
     if "/api/v1" not in webapp_mod.ALLOWED_PREFIXES:
         webapp_mod.ALLOWED_PREFIXES.append("/api/v1")
+    # Flask serves webapp/static at `/` (static_url_path='/'), so action and
+    # spell icons are `/actions/*.png` and `/spells/*.png`.
+    for prefix in ("/static/", "/actions/", "/spells/"):
+        if prefix not in webapp_mod.ALLOWED_PREFIXES:
+            webapp_mod.ALLOWED_PREFIXES.append(prefix)
     CORS(app, resources={r"/api/*": {"origins": "*", "supports_credentials": True}})
 
     install_socket_tap(socketio)

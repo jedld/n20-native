@@ -104,4 +104,10 @@ impl ApiClient {
         }
         Ok(payload)
     }
+
+    pub fn logout(&self) -> Result<Value> {
+        let payload = self.post("/api/v1/auth/logout", json!({}));
+        self.set_token(None);
+        payload
+    }
 }

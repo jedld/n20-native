@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 use serde_json::Value;
+use std::collections::HashMap;
 
 use crate::net::ApiClient;
 
@@ -35,6 +36,9 @@ pub struct MapState {
     pub path: Vec<[i32; 2]>,
     pub hover: Option<(i32, i32)>,
     pub target_squares: Vec<(i32, i32)>,
+    pub floor_texture: Option<Handle<Image>>,
+    pub floor_texture_key: String,
+    pub fitted_map: String,
 }
 
 #[derive(Resource, Default)]
@@ -75,6 +79,10 @@ pub struct UiState {
     pub text_input: String,
     pub last_poll: f32,
     pub edit_session: Value,
+    pub theme_ready: bool,
+    pub action_tab: String,
+    pub spell_level: String,
+    pub icons: HashMap<String, Handle<Image>>,
 }
 
 #[derive(Component)]

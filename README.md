@@ -30,6 +30,8 @@ Default REST port is **5002**. Login with a campaign account (`dm` / `admin` on 
 
 See [docs/REST_API.md](docs/REST_API.md). Native clients use `/api/v1/*` and poll `/api/v1/events`.
 
+Parity gaps versus the Flask VTT are listed in the engine checkout at `docs/NATIVE_PARITY_AUDIT.md`. The implementation spec for remaining native work is `docs/NATIVE_CLIENT_DESIGN.md`.
+
 ## Tests
 
 ```bash

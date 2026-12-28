@@ -1,7 +1,8 @@
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
 use bevy::gltf::GltfAssetLabel;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::world_serialization::prelude::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -12,6 +13,13 @@ use crate::state::{BoardRoot, MapState, TileMarker, TokenMarker};
 const CELL: f32 = 1.0;
 const WALL_HEIGHT: f32 = 1.6;
 
+#[derive(Component)]
+pub struct FigureFit {
+    pub height: f32,
+    pub ground_y: f32,
+    pub done: bool,
+}
+
 pub fn rebuild_board(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -21,6 +29,7 @@ pub fn rebuild_board(
     mut map: ResMut<MapState>,
     net: Res<crate::state::Net>,
     existing: Query<Entity, With<BoardRoot>>,
+    mut cameras: Query<&mut crate::state::OrbitCamera>,
 ) {
     if !map.dirty {
         return;
@@ -30,6 +39,7 @@ pub fn rebuild_board(
         commands.entity(entity).despawn();
     }
     if map.raw.is_null() {
+        map.fitted_map.clear();
         return;
     }
 
@@ -72,7 +82,6 @@ pub fn rebuild_board(
         .copied()
         .collect();
 
-    let floor_mesh = meshes.add(Cuboid::new(CELL * 0.98, 0.08, CELL * 0.98));
     let wall_mesh = meshes.add(Cuboid::new(CELL * 0.98, WALL_HEIGHT, CELL * 0.98));
     let thin_mesh = meshes.add(Cuboid::new(CELL * 0.98, WALL_HEIGHT, 0.12));
     let token_mesh = meshes.add(Cylinder::new(0.32, 0.18));
@@ -101,10 +110,6 @@ pub fn rebuild_board(
         base_color: Color::srgb(0.95, 0.82, 0.25),
         ..default()
     });
-    let path_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.2, 0.7, 0.95),
-        ..default()
-    });
     let water_mat = materials.add(StandardMaterial {
         base_color: Color::srgba(0.15, 0.35, 0.7, 0.85),
         alpha_mode: AlphaMode::Blend,
@@ -120,10 +125,6 @@ pub fn rebuild_board(
         base_color: Color::srgb(0.52, 0.46, 0.32),
         ..default()
     });
-    let target_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.85, 0.25, 0.55),
-        ..default()
-    });
     let fixture_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(0.55, 0.4, 0.22),
         ..default()
@@ -136,6 +137,45 @@ pub fn rebuild_board(
 
     let elevation = geometry.get("elevation").cloned().unwrap_or(Value::Null);
     let mut token_textures: HashMap<String, Handle<Image>> = HashMap::new();
+    let map_height = map_size.get(1).and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+    let map_name = map
+        .raw
+        .get("map")
+        .and_then(|m| m.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("map")
+        .to_string();
+    let fit_key = format!("{map_name}:{map_width}x{map_height}");
+    if map_width > 0 && map_height > 0 && map.fitted_map != fit_key {
+        map.fitted_map = fit_key;
+        if let Ok(mut orbit) = cameras.single_mut() {
+            orbit.focus = Vec3::new(map_width as f32 * 0.5, 0.0, map_height as f32 * 0.5);
+            orbit.distance = (map_width.max(map_height) as f32) * 0.92 + 8.0;
+            orbit.pitch = 1.08;
+            orbit.yaw = 0.42;
+        }
+    }
+    let background_url = map
+        .raw
+        .get("map")
+        .and_then(|m| m.get("background"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let floor_texture = load_floor_texture(&net.0, &mut images, &mut map, &background_url);
+    let overlay_mesh = meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(CELL * 0.48)));
+    let path_overlay = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.2, 0.7, 0.95, 0.45),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    });
+    let target_overlay = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.85, 0.25, 0.55, 0.42),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    });
 
     for tile in tiles {
         let x = tile.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -148,10 +188,20 @@ pub fn rebuild_board(
             .unwrap_or(0.0) as f32
             / 5.0;
         let on_path = map.path.iter().any(|p| p[0] == x && p[1] == y);
-        let mat = if preview.contains(&(x, y)) {
-            target_mat.clone()
-        } else if on_path {
-            path_mat.clone()
+        let tile_mesh = meshes.add(floor_tile_mesh(x, y, map_width.max(1), map_height.max(1)));
+        let mat = if let Some(texture) = floor_texture.clone() {
+            materials.add(StandardMaterial {
+                base_color: if !los {
+                    Color::srgb(0.22, 0.22, 0.26)
+                } else {
+                    Color::WHITE
+                },
+                base_color_texture: Some(texture),
+                perceptual_roughness: 0.92,
+                unlit: !los,
+                cull_mode: None,
+                ..default()
+            })
         } else if lava.contains(&(x, y)) {
             lava_mat.clone()
         } else if water.contains(&(x, y)) {
@@ -165,13 +215,53 @@ pub fn rebuild_board(
         };
         let tile_entity = commands
             .spawn((
-                Mesh3d(floor_mesh.clone()),
+                Mesh3d(tile_mesh),
                 MeshMaterial3d(mat),
-                Transform::from_xyz((x as f32 + 0.5) * CELL, elev, (y as f32 + 0.5) * CELL),
+                Transform::from_xyz((x as f32 + 0.5) * CELL, elev + 0.01, (y as f32 + 0.5) * CELL),
                 TileMarker { x, y },
             ))
             .id();
         commands.entity(root).add_child(tile_entity);
+
+        if water.contains(&(x, y)) && floor_texture.is_none() {
+            let water_entity = commands
+                .spawn((
+                    Mesh3d(overlay_mesh.clone()),
+                    MeshMaterial3d(water_mat.clone()),
+                    Transform::from_xyz((x as f32 + 0.5) * CELL, elev + 0.03, (y as f32 + 0.5) * CELL),
+                ))
+                .id();
+            commands.entity(root).add_child(water_entity);
+        } else if water.contains(&(x, y)) {
+            let water_entity = commands
+                .spawn((
+                    Mesh3d(overlay_mesh.clone()),
+                    MeshMaterial3d(materials.add(StandardMaterial {
+                        base_color: Color::srgba(0.15, 0.35, 0.7, 0.28),
+                        alpha_mode: AlphaMode::Blend,
+                        perceptual_roughness: 0.2,
+                        cull_mode: None,
+                        ..default()
+                    })),
+                    Transform::from_xyz((x as f32 + 0.5) * CELL, elev + 0.03, (y as f32 + 0.5) * CELL),
+                ))
+                .id();
+            commands.entity(root).add_child(water_entity);
+        }
+        if preview.contains(&(x, y)) || on_path {
+            let overlay = commands
+                .spawn((
+                    Mesh3d(overlay_mesh.clone()),
+                    MeshMaterial3d(if preview.contains(&(x, y)) {
+                        target_overlay.clone()
+                    } else {
+                        path_overlay.clone()
+                    }),
+                    Transform::from_xyz((x as f32 + 0.5) * CELL, elev + 0.04, (y as f32 + 0.5) * CELL),
+                ))
+                .id();
+            commands.entity(root).add_child(overlay);
+        }
     }
 
     if let Some(walls) = geometry.get("solid_walls").and_then(|v| v.as_array()) {
@@ -256,6 +346,10 @@ pub fn rebuild_board(
     }
 
     for object in objects {
+        let kind = object.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        if matches!(kind, "lava" | "water" | "") {
+            continue;
+        }
         let x = object.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         let y = object.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         let elev = elevation_at(&elevation, x, y, map_width).unwrap_or(0.0) as f32 / 5.0;
@@ -304,36 +398,54 @@ pub fn rebuild_board(
         } else {
             token_mat.clone()
         };
-        let token = commands
-            .spawn((
-                Mesh3d(token_mesh.clone()),
-                MeshMaterial3d(token_mat_handle),
-                transform,
-                TokenMarker { uid: uid.clone() },
-            ))
-            .id();
-        commands.entity(root).add_child(token);
-
-        if let Some(src) = entity
+        let model_src = entity
             .get("model")
             .and_then(|m| m.get("src"))
-            .and_then(|v| v.as_str())
-        {
-            if let Some(local) = cache_model(&net.0, src) {
-                let figure = commands
-                    .spawn((
-                        WorldAssetRoot(asset_server.load(
-                            GltfAssetLabel::Scene(0).from_asset(local),
-                        )),
-                        Transform::from_xyz(
-                            (x as f32 + 0.5) * CELL,
-                            elev + if flying { altitude } else { 0.0 },
-                            (y as f32 + 0.5) * CELL,
-                        ),
-                    ))
-                    .id();
-                commands.entity(root).add_child(figure);
-            }
+            .and_then(|v| v.as_str());
+        let cached_model = model_src.and_then(|src| cache_model(&net.0, src));
+        if cached_model.is_none() {
+            let token = commands
+                .spawn((
+                    Mesh3d(token_mesh.clone()),
+                    MeshMaterial3d(token_mat_handle),
+                    transform,
+                    TokenMarker { uid: uid.clone() },
+                ))
+                .id();
+            commands.entity(root).add_child(token);
+        }
+
+        if let Some(local) = cached_model {
+            let feet_per_grid = map
+                .raw
+                .get("map")
+                .and_then(|m| m.get("feet_per_grid"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(5.0) as f32;
+            let height_ft = entity
+                .get("model")
+                .and_then(|m| m.get("height"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(6.0) as f32;
+            let figure = commands
+                .spawn((
+                    WorldAssetRoot(asset_server.load(
+                        GltfAssetLabel::Scene(0).from_asset(local),
+                    )),
+                    Transform::from_xyz(
+                        (x as f32 + 0.5) * CELL,
+                        elev + if flying { altitude } else { 0.0 },
+                        (y as f32 + 0.5) * CELL,
+                    ),
+                    TokenMarker { uid: uid.clone() },
+                    FigureFit {
+                        height: (height_ft / feet_per_grid.max(0.1)).max(0.4),
+                        ground_y: elev + if flying { altitude } else { 0.0 },
+                        done: false,
+                    },
+                ))
+                .id();
+            commands.entity(root).add_child(figure);
         }
 
         let name = entity.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -424,12 +536,65 @@ fn cache_dir() -> PathBuf {
 
 fn load_token_image(client: &crate::net::ApiClient, images: &mut Assets<Image>, token: &str) -> Handle<Image> {
     let path = format!("/assets/{token}");
-    if let Ok(bytes) = client.download(&path) {
-        if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-            return images.add(Image::from_dynamic(dyn_img, true, RenderAssetUsages::default()));
+    load_remote_image(client, images, &path).unwrap_or_else(|| images.add(Image::default()))
+}
+
+fn load_floor_texture(
+    client: &crate::net::ApiClient,
+    images: &mut Assets<Image>,
+    map: &mut MapState,
+    url: &str,
+) -> Option<Handle<Image>> {
+    if url.is_empty() {
+        map.floor_texture = None;
+        map.floor_texture_key.clear();
+        return None;
+    }
+    if map.floor_texture_key == url {
+        if let Some(handle) = map.floor_texture.clone() {
+            return Some(handle);
         }
     }
-    images.add(Image::default())
+    let handle = load_remote_image(client, images, url);
+    if handle.is_none() {
+        bevy::log::warn!("failed to load map background {url}");
+    }
+    let handle = handle?;
+    map.floor_texture_key = url.to_string();
+    map.floor_texture = Some(handle.clone());
+    Some(handle)
+}
+
+fn load_remote_image(
+    client: &crate::net::ApiClient,
+    images: &mut Assets<Image>,
+    url: &str,
+) -> Option<Handle<Image>> {
+    let bytes = client.download(url).ok()?;
+    let dyn_img = image::load_from_memory(&bytes).ok()?;
+    Some(images.add(Image::from_dynamic(dyn_img, true, RenderAssetUsages::default())))
+}
+
+fn floor_tile_mesh(x: i32, y: i32, width: i32, height: i32) -> Mesh {
+    let u0 = x as f32 / width as f32;
+    let u1 = (x + 1) as f32 / width as f32;
+    let v0 = y as f32 / height as f32;
+    let v1 = (y + 1) as f32 / height as f32;
+    let h = CELL * 0.5;
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[-h, 0.0, -h], [h, 0.0, -h], [h, 0.0, h], [-h, 0.0, h]],
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_NORMAL,
+            vec![[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+        )
+        .with_inserted_indices(Indices::U32(vec![0, 3, 2, 0, 2, 1]))
 }
 
 fn cache_model(client: &crate::net::ApiClient, src: &str) -> Option<String> {
@@ -631,9 +796,72 @@ pub fn confirm_move(
 
 pub fn refresh_map(client: &crate::net::ApiClient, map: &mut MapState) {
     if let Ok(state) = client.get("/api/v1/map_state") {
+        let next_bg = state
+            .get("map")
+            .and_then(|m| m.get("background"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if next_bg != map.floor_texture_key {
+            map.floor_texture = None;
+            map.floor_texture_key.clear();
+        }
         map.raw = state;
         map.dirty = true;
     }
+}
+
+pub fn fit_figures(
+    mut figures: Query<(Entity, &mut Transform, &mut FigureFit)>,
+    children: Query<&Children>,
+    aabbs: Query<(&Aabb, &GlobalTransform)>,
+) {
+    for (entity, mut transform, mut fit) in figures.iter_mut() {
+        if fit.done {
+            continue;
+        }
+        let Some((min, max)) = world_aabb(entity, &children, &aabbs) else {
+            continue;
+        };
+        let height = (max.y - min.y).max(0.001);
+        let scale = (fit.height / height).clamp(0.001, 10.0);
+        let origin_y = transform.translation.y;
+        transform.scale = Vec3::splat(scale);
+        transform.translation.y = fit.ground_y - (min.y - origin_y) * scale;
+        fit.done = true;
+    }
+}
+
+fn world_aabb(
+    root: Entity,
+    children: &Query<&Children>,
+    aabbs: &Query<(&Aabb, &GlobalTransform)>,
+) -> Option<(Vec3, Vec3)> {
+    let mut min = Vec3::splat(f32::MAX);
+    let mut max = Vec3::splat(f32::MIN);
+    let mut found = false;
+    let mut stack = vec![root];
+    while let Some(entity) = stack.pop() {
+        if let Ok(kids) = children.get(entity) {
+            stack.extend(kids.iter());
+        }
+        let Ok((aabb, global)) = aabbs.get(entity) else {
+            continue;
+        };
+        found = true;
+        let center = Vec3::from(aabb.center);
+        let half = Vec3::from(aabb.half_extents);
+        for sx in [-1.0, 1.0] {
+            for sy in [-1.0, 1.0] {
+                for sz in [-1.0, 1.0] {
+                    let corner = global.transform_point(center + half * Vec3::new(sx, sy, sz));
+                    min = min.min(corner);
+                    max = max.max(corner);
+                }
+            }
+        }
+    }
+    found.then_some((min, max))
 }
 
 fn ray_hit_y(ray: Ray3d, center: Vec3, radius: f32) -> Option<f32> {

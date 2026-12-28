@@ -47,3 +47,5 @@ The catalogue at `GET /api/v1/` lists remounted webapp JSON routes plus native t
 ## Campaign tools
 
 Remounted JSON webapp routes live under the same path prefix: notebook, merchant trade (`POST /merchant/...`), DM spawn/HP/saves, edit mode, undo, AI config, `/talk`. HTML-only web pages have JSON twins (`/merchant`, `/character_builder`, `/tracks`, `/equipment`).
+
+Known REST and client gaps versus the Flask VTT are recorded in the engine checkout at `docs/NATIVE_PARITY_AUDIT.md`. Implementation contracts (twins, `/action` targeting, events) are in `docs/NATIVE_CLIENT_DESIGN.md`. `GET /add` still has no JSON twin.

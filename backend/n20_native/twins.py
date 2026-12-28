@@ -174,7 +174,33 @@ def _serialize_action(action) -> dict:
         "opts": jsonable(opts),
         "can_knock_unconscious": can_knock,
         "using": getattr(action, "using", None),
+        "button_image": _action_button_image(action),
+        "thrown": bool(getattr(action, "thrown", False)),
     }
+
+
+def _action_button_image(action) -> str | None:
+    getter = getattr(action, "button_image", None)
+    if callable(getter):
+        try:
+            value = getter()
+            if value:
+                return str(value)
+        except Exception:
+            pass
+    weapon_icon = getattr(action, "weapon_icon", None)
+    if callable(weapon_icon):
+        try:
+            value = weapon_icon()
+            if value:
+                return str(value)
+        except Exception:
+            pass
+    using = getattr(action, "using", None)
+    if using:
+        return str(using)
+    action_type = getattr(action, "action_type", None)
+    return str(action_type) if action_type else None
 
 
 @twins_bp.route("/api/v1/actions", methods=["GET"])
